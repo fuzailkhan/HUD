@@ -1,0 +1,778 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ApexHUD — Automotive Windshield Display</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Futuristic Automotive Font (Orbitron & Inter) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Orbitron:wght@600;700;800;900&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --hud-color: #00E5FF;
+      --hud-glow: rgba(0, 229, 255, 0.35);
+      --hud-dim: rgba(0, 229, 255, 0.14);
+      --alert-red: #FF3B30;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      color: var(--hud-color);
+      font-family: 'Inter', sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .font-hud {
+      font-family: 'Orbitron', monospace;
+    }
+
+    .hud-text {
+      color: var(--hud-color);
+      text-shadow: 0 0 18px var(--hud-glow);
+    }
+
+    .hud-border {
+      border-color: var(--hud-dim);
+    }
+
+    .hud-surface {
+      background-color: #000000;
+      border: 1px solid var(--hud-dim);
+    }
+
+    /* Windshield Mirror Transform */
+    #hud-canvas {
+      transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+      transform-origin: center center;
+    }
+
+    #hud-canvas.mirrored {
+      transform: scaleY(-1);
+    }
+
+    /* Overspeed Alert Flash */
+    @keyframes overspeedPulse {
+      0%, 100% {
+        box-shadow: inset 0 0 0 3px rgba(255, 59, 48, 0.9), inset 0 0 40px rgba(255, 59, 48, 0.45);
+      }
+      50% {
+        box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.2), inset 0 0 10px rgba(255, 59, 48, 0.05);
+      }
+    }
+
+    .overspeed-active {
+      animation: overspeedPulse 0.85s ease-in-out infinite;
+    }
+
+    .overspeed-text {
+      color: #FF3B30 !important;
+      text-shadow: 0 0 24px rgba(255, 59, 48, 0.75) !important;
+    }
+
+    /* Smooth RPM segment transitions */
+    .rpm-segment {
+      transition: background-color 0.08s linear, box-shadow 0.08s linear;
+    }
+
+    /* Control bar slide animation */
+    #control-bar {
+      transition: transform 0.28s ease, opacity 0.28s ease;
+    }
+
+    #control-bar.hidden-bar {
+      transform: translateY(120%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Subtle theme dot */
+    .theme-dot.active {
+      outline: 2px solid #ffffff;
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body class="bg-black text-white flex flex-col w-full h-full">
+
+  <!-- Toast / Status Notification Banner (non-intrusive, never alert()) -->
+  <div id="status-toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-zinc-900/95 border border-zinc-700 text-xs sm:text-sm text-zinc-100 shadow-xl opacity-0 pointer-events-none transition-opacity duration-300 text-center max-w-[92vw]">
+    Status message
+  </div>
+
+  <!-- Tap-to-Reveal Hint (shown only when controls are hidden) -->
+  <div id="reveal-hint" class="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 text-[11px] uppercase tracking-widest text-zinc-600 pointer-events-none opacity-0 transition-opacity duration-300">
+    Tap anywhere to show controls
+  </div>
+
+  <!-- Main Projected HUD Container (True OLED Black #000000) -->
+  <main id="hud-canvas" class="relative flex-1 w-full h-full bg-black flex flex-col justify-between p-4 sm:p-6 md:p-8 cursor-pointer overflow-hidden">
+
+    <!-- TOP BAR: Clock, Mode Badge, Compass, Trip Distance -->
+    <header class="flex items-center justify-between gap-2 w-full border-b pb-3 hud-border">
+      <div class="flex items-center gap-3 sm:gap-5">
+        <div id="hud-clock" class="font-hud text-xl sm:text-2xl md:text-3xl font-bold tracking-wider hud-text">--:--</div>
+        <span id="mode-badge" class="px-2.5 py-0.5 rounded-full text-[10px] sm:text-xs font-bold uppercase tracking-widest border hud-border hud-text">
+          DEMO
+        </span>
+      </div>
+
+      <div class="flex items-center gap-4 sm:gap-7">
+        <!-- Compass Heading -->
+        <div class="flex items-center gap-1.5">
+          <svg class="w-4 h-4 sm:w-5 sm:h-5 hud-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="12 2 19 21 12 17 5 21 12 2"></polygon>
+          </svg>
+          <span id="hud-compass" class="font-hud text-lg sm:text-2xl font-bold hud-text">N</span>
+          <span id="hud-heading-deg" class="hidden sm:inline text-xs opacity-70 font-hud">0°</span>
+        </div>
+
+        <!-- Trip Distance -->
+        <div class="text-right">
+          <div class="text-[10px] uppercase tracking-widest opacity-60 leading-none">TRIP</div>
+          <div class="font-hud text-base sm:text-xl font-bold hud-text leading-tight">
+            <span id="hud-trip">0.0</span> <span class="text-xs opacity-80" id="trip-unit">km</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- CENTER STAGE: Navigation Arrow + Oversized Speedometer -->
+    <section class="flex-1 flex flex-col md:flex-row items-center justify-around gap-6 md:gap-10 py-3 sm:py-6 min-h-0">
+
+      <!-- Left Panel: Turn-by-Turn Navigation (Google Maps Style Mirror) -->
+      <div class="flex items-center md:flex-col md:items-start justify-center gap-4 sm:gap-5 w-full md:w-5/12">
+        <div class="flex items-center justify-center w-24 h-24 sm:w-32 sm:h-32 md:w-40 md:h-40 rounded-3xl border-2 hud-border bg-black shrink-0" id="nav-arrow-container">
+          <!-- Dynamic SVG Maneuver Arrow injected via JS -->
+        </div>
+
+        <div class="flex flex-col text-left">
+          <div class="flex items-baseline gap-2">
+            <span id="nav-distance" class="font-hud text-3xl sm:text-5xl md:text-6xl font-black hud-text leading-none">350 m</span>
+          </div>
+          <div id="nav-street" class="text-base sm:text-xl md:text-2xl font-semibold mt-1.5 tracking-tight opacity-95 max-w-[260px] sm:max-w-xs leading-snug">
+            Katpadi Main Rd
+          </div>
+          <div class="flex items-center gap-3 mt-1.5 text-xs sm:text-sm uppercase tracking-widest opacity-70 font-hud">
+            <span>ETA <strong id="nav-eta" class="hud-text">14 min</strong></span>
+            <span>•</span>
+            <span id="nav-next-label">Turn Right</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right / Primary Panel: Oversized Digital Speedometer -->
+      <div class="flex flex-col items-center justify-center w-full md:w-7/12">
+        <div class="relative flex flex-col items-center justify-center">
+          <div id="hud-speed" class="font-hud text-[5.8rem] sm:text-[8.5rem] md:text-[10.5rem] lg:text-[12rem] font-black leading-none tracking-tight hud-text transition-colors duration-150">
+            0
+          </div>
+          <div class="flex items-center gap-4 mt-1">
+            <span id="speed-unit" class="font-hud text-lg sm:text-2xl font-bold uppercase tracking-[0.25em] opacity-80">KM/H</span>
+            <span id="overspeed-badge" class="hidden px-2.5 py-0.5 rounded-md bg-red-600/20 border border-red-500 text-red-500 font-hud text-xs sm:text-sm font-bold tracking-widest">
+              LIMIT <span id="limit-readout">80</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RPM BAR: Dynamic High-Contrast Shift Strip -->
+    <section class="w-full mb-3 sm:mb-4">
+      <div class="flex items-end justify-between text-[10px] sm:text-xs font-hud uppercase tracking-widest opacity-75 mb-1.5">
+        <span>RPM <strong id="hud-rpm-val" class="text-sm sm:text-base hud-text ml-1">850</strong></span>
+        <span class="hidden sm:inline opacity-60">GEAR <strong id="hud-gear" class="text-sm hud-text">N</strong></span>
+        <span>REDLINE 7000</span>
+      </div>
+      <div id="rpm-bar-track" class="grid grid-cols-24 gap-1 sm:gap-1.5 w-full h-3.5 sm:h-5 rounded-md overflow-hidden" style="grid-template-columns: repeat(24, minmax(0, 1fr));">
+        <!-- 24 dynamic segments generated by JS -->
+      </div>
+    </section>
+
+    <!-- BOTTOM OBD2 TELEMETRY STRIP -->
+    <footer class="grid grid-cols-3 gap-2 sm:gap-4 w-full border-t pt-3 hud-border">
+      <!-- Coolant Temp -->
+      <div class="flex flex-col items-center sm:items-start">
+        <span class="text-[10px] sm:text-xs uppercase tracking-widest opacity-60">Coolant</span>
+        <div class="font-hud text-lg sm:text-2xl md:text-3xl font-bold hud-text">
+          <span id="hud-coolant">88</span><span class="text-xs sm:text-base opacity-80">°C</span>
+        </div>
+      </div>
+
+      <!-- Battery Voltage -->
+      <div class="flex flex-col items-center">
+        <span class="text-[10px] sm:text-xs uppercase tracking-widest opacity-60">Battery</span>
+        <div class="font-hud text-lg sm:text-2xl md:text-3xl font-bold hud-text">
+          <span id="hud-voltage">14.1</span><span class="text-xs sm:text-base opacity-80">V</span>
+        </div>
+      </div>
+
+      <!-- Live Fuel Economy -->
+      <div class="flex flex-col items-center sm:items-end">
+        <span class="text-[10px] sm:text-xs uppercase tracking-widest opacity-60">Fuel Eco</span>
+        <div class="font-hud text-lg sm:text-2xl md:text-3xl font-bold hud-text">
+          <span id="hud-fuel">16.4</span><span class="text-xs sm:text-base opacity-80 ml-0.5">km/L</span>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <!-- FLOATING CONTROL BAR (Auto-hideable for clean windshield projection) -->
+  <nav id="control-bar" class="fixed bottom-0 left-0 right-0 z-30 bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800 px-3 py-2.5 sm:px-5 sm:py-3">
+    <div class="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+
+      <!-- Left Group: Core Actions -->
+      <div class="flex items-center gap-2 flex-wrap">
+        <button id="btn-mirror" class="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-95 border border-zinc-700 text-xs sm:text-sm font-semibold text-white transition flex items-center gap-1.5">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 12h18M7 5l5-3 5 3M7 19l5 3 5-3"/>
+          </svg>
+          Mirror
+        </button>
+
+        <button id="btn-data-mode" class="px-3 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 active:scale-95 border border-cyan-400/50 text-xs sm:text-sm font-semibold text-cyan-300 transition flex items-center gap-1.5">
+          <span id="data-mode-dot" class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
+          <span id="data-mode-text">Demo Mode</span>
+        </button>
+
+        <button id="btn-unit" class="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-95 border border-zinc-700 text-xs sm:text-sm font-semibold text-zinc-200 transition">
+          km/h
+        </button>
+
+        <button id="btn-wakelock" class="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-95 border border-zinc-700 text-xs sm:text-sm font-semibold text-zinc-200 transition flex items-center gap-1.5">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          Wake
+        </button>
+
+        <button id="btn-fullscreen" class="hidden sm:flex px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:scale-95 border border-zinc-700 text-xs sm:text-sm font-semibold text-zinc-200 transition items-center gap-1.5">
+          Full
+        </button>
+      </div>
+
+      <!-- Right Group: Theme Dots, Speed Limit, Hide Controls -->
+      <div class="flex items-center gap-2.5 flex-wrap">
+        <!-- Color Themes -->
+        <div class="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-1.5">
+          <button data-theme="#00E5FF" data-glow="rgba(0,229,255,0.35)" data-dim="rgba(0,229,255,0.16)" class="theme-dot active w-5 h-5 rounded-full bg-[#00E5FF]" title="Cyan"></button>
+          <button data-theme="#00FF66" data-glow="rgba(0,255,102,0.35)" data-dim="rgba(0,255,102,0.16)" class="theme-dot w-5 h-5 rounded-full bg-[#00FF66]" title="Neon Green"></button>
+          <button data-theme="#FFB300" data-glow="rgba(255,179,0,0.35)" data-dim="rgba(255,179,0,0.16)" class="theme-dot w-5 h-5 rounded-full bg-[#FFB300]" title="Amber"></button>
+          <button data-theme="#FF3B30" data-glow="rgba(255,59,48,0.38)" data-dim="rgba(255,59,48,0.18)" class="theme-dot w-5 h-5 rounded-full bg-[#FF3B30]" title="Night Red"></button>
+        </div>
+
+        <!-- Speed Limit Selector -->
+        <select id="select-limit" class="px-2.5 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs sm:text-sm font-semibold text-zinc-200 outline-none">
+          <option value="60">Limit: 60</option>
+          <option value="80" selected>Limit: 80</option>
+          <option value="100">Limit: 100</option>
+          <option value="120">Limit: 120</option>
+          <option value="999">Limit: Off</option>
+        </select>
+
+        <!-- Hide Controls Button -->
+        <button id="btn-hide" class="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:scale-95 border border-zinc-600 text-xs sm:text-sm font-semibold text-white transition">
+          Hide
+        </button>
+      </div>
+
+    </div>
+  </nav>
+
+  <script>
+    // =========================================================================
+    // ApexHUD Application State & Configuration
+    // =========================================================================
+    const state = {
+      isMirrored: false,
+      mode: 'demo', // 'demo' | 'gps'
+      unit: 'kmh',  // 'kmh' | 'mph'
+      speedLimitKmh: 80,
+      controlsHidden: false,
+      wakeLock: null,
+
+      // Live Telemetry Values (stored in metric internally)
+      speedKmh: 0,
+      rpm: 850,
+      gear: 'N',
+      headingDeg: 0,
+      tripKm: 0,
+      coolantC: 88,
+      voltage: 14.1,
+      fuelKmL: 16.4,
+
+      // Navigation State
+      navIndex: 0,
+      navDistanceM: 350,
+
+      // GPS Tracking Internals
+      gpsWatchId: null,
+      lastLat: null,
+      lastLon: null,
+
+      // Theme
+      themeColor: '#00E5FF'
+    };
+
+    // High-Contrast Inline SVG Maneuver Arrows (Google Maps Style)
+    const maneuverSVGs = {
+      straight: `<svg class="w-3/4 h-3/4 hud-text" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><line x1="32" y1="54" x2="32" y2="12"/><polyline points="18 26 32 12 46 26"/></svg>`,
+      right: `<svg class="w-3/4 h-3/4 hud-text" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 54V28a8 8 0 0 1 8-8h22"/><polyline points="38 8 50 20 38 32"/></svg>`,
+      left: `<svg class="w-3/4 h-3/4 hud-text" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M44 54V28a8 8 0 0 0-8-8H14"/><polyline points="26 8 14 20 26 32"/></svg>`,
+      slightRight: `<svg class="w-3/4 h-3/4 hud-text" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 54V36l24-22"/><polyline points="30 14 46 14 46 30"/></svg>`,
+      uTurn: `<svg class="w-3/4 h-3/4 hud-text" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M44 54V24a12 12 0 0 0-24 0v26"/><polyline points="10 40 20 50 30 40"/></svg>`
+    };
+
+    // Mocked Navigation Route Steps for Demo Mode
+    const demoRoute = [
+      { type: 'right', label: 'Turn Right', street: 'Katpadi Main Rd', dist: 350, eta: '14 min' },
+      { type: 'straight', label: 'Continue Straight', street: 'NH-48 Bypass Hwy', dist: 1200, eta: '12 min' },
+      { type: 'slightRight', label: 'Keep Right', street: 'Green Circle Exit', dist: 450, eta: '9 min' },
+      { type: 'left', label: 'Turn Left', street: 'Gandhi Nagar 3rd Ave', dist: 220, eta: '5 min' },
+      { type: 'uTurn', label: 'Make U-Turn', street: 'Lake View Blvd', dist: 150, eta: '2 min' }
+    ];
+
+    // DOM Elements
+    const elHudCanvas = document.getElementById('hud-canvas');
+    const elClock = document.getElementById('hud-clock');
+    const elModeBadge = document.getElementById('mode-badge');
+    const elCompass = document.getElementById('hud-compass');
+    const elHeadingDeg = document.getElementById('hud-heading-deg');
+    const elTrip = document.getElementById('hud-trip');
+    const elTripUnit = document.getElementById('trip-unit');
+    const elSpeed = document.getElementById('hud-speed');
+    const elSpeedUnit = document.getElementById('speed-unit');
+    const elOverspeedBadge = document.getElementById('overspeed-badge');
+    const elLimitReadout = document.getElementById('limit-readout');
+    const elRpmVal = document.getElementById('hud-rpm-val');
+    const elGear = document.getElementById('hud-gear');
+    const elRpmTrack = document.getElementById('rpm-bar-track');
+    const elCoolant = document.getElementById('hud-coolant');
+    const elVoltage = document.getElementById('hud-voltage');
+    const elFuel = document.getElementById('hud-fuel');
+    const elNavArrow = document.getElementById('nav-arrow-container');
+    const elNavDist = document.getElementById('nav-distance');
+    const elNavStreet = document.getElementById('nav-street');
+    const elNavEta = document.getElementById('nav-eta');
+    const elNavNextLabel = document.getElementById('nav-next-label');
+    const elControlBar = document.getElementById('control-bar');
+    const elRevealHint = document.getElementById('reveal-hint');
+    const elToast = document.getElementById('status-toast');
+
+    // Control Buttons
+    const btnMirror = document.getElementById('btn-mirror');
+    const btnDataMode = document.getElementById('btn-data-mode');
+    const dataModeDot = document.getElementById('data-mode-dot');
+    const dataModeText = document.getElementById('data-mode-text');
+    const btnUnit = document.getElementById('btn-unit');
+    const btnWakeLock = document.getElementById('btn-wakelock');
+    const btnFullscreen = document.getElementById('btn-fullscreen');
+    const selectLimit = document.getElementById('select-limit');
+    const btnHide = document.getElementById('btn-hide');
+
+    // =========================================================================
+    // Initialize 24 RPM Segments
+    // =========================================================================
+    const RPM_SEGMENTS = 24;
+    const rpmSegmentEls = [];
+    for (let i = 0; i < RPM_SEGMENTS; i++) {
+      const seg = document.createElement('div');
+      seg.className = 'rpm-segment rounded-sm bg-zinc-900';
+      elRpmTrack.appendChild(seg);
+      rpmSegmentEls.push(seg);
+    }
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+    let toastTimer = null;
+    function showToast(msg) {
+      elToast.textContent = msg;
+      elToast.classList.remove('opacity-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        elToast.classList.add('opacity-0');
+      }, 3000);
+    }
+
+    function degreesToCardinal(deg) {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      const index = Math.round(((deg % 360) + 360) % 360 / 45) % 8;
+      return dirs[index];
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function estimateGear(speedKmh) {
+      if (speedKmh < 3) return 'N';
+      if (speedKmh < 22) return '1';
+      if (speedKmh < 42) return '2';
+      if (speedKmh < 65) return '3';
+      if (speedKmh < 92) return '4';
+      return '5';
+    }
+
+    function formatDistance(meters) {
+      if (meters >= 1000) {
+        return (meters / 1000).toFixed(1) + ' km';
+      }
+      return Math.max(10, Math.round(meters / 10) * 10) + ' m';
+    }
+
+    // =========================================================================
+    // Render Loop (Updates DOM cleanly from `state`)
+    // =========================================================================
+    function renderHUD() {
+      // Clock
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      elClock.textContent = `${hh}:${mm}`;
+
+      // Speed Conversion
+      const isMph = state.unit === 'mph';
+      const displaySpeed = isMph ? state.speedKmh * 0.621371 : state.speedKmh;
+      const displayLimit = isMph ? Math.round(state.speedLimitKmh * 0.621371) : state.speedLimitKmh;
+      const displayTrip = isMph ? state.tripKm * 0.621371 : state.tripKm;
+
+      elSpeed.textContent = Math.round(displaySpeed);
+      elSpeedUnit.textContent = isMph ? 'MPH' : 'KM/H';
+      elTrip.textContent = displayTrip.toFixed(1);
+      elTripUnit.textContent = isMph ? 'mi' : 'km';
+
+      // Overspeed Alert Check
+      const isOverspeed = state.speedLimitKmh < 900 && state.speedKmh > state.speedLimitKmh;
+      if (isOverspeed) {
+        elHudCanvas.classList.add('overspeed-active');
+        elSpeed.classList.add('overspeed-text');
+        elOverspeedBadge.classList.remove('hidden');
+        elLimitReadout.textContent = displayLimit;
+      } else {
+        elHudCanvas.classList.remove('overspeed-active');
+        elSpeed.classList.remove('overspeed-text');
+        elOverspeedBadge.classList.add('hidden');
+      }
+
+      // Compass
+      elCompass.textContent = degreesToCardinal(state.headingDeg);
+      elHeadingDeg.textContent = `${Math.round((state.headingDeg + 360) % 360)}°`;
+
+      // RPM & Gear
+      elRpmVal.textContent = Math.round(state.rpm);
+      elGear.textContent = state.gear;
+      const maxRpm = 7000;
+      const activeCount = Math.min(RPM_SEGMENTS, Math.round((state.rpm / maxRpm) * RPM_SEGMENTS));
+
+      for (let i = 0; i < RPM_SEGMENTS; i++) {
+        const seg = rpmSegmentEls[i];
+        if (i < activeCount) {
+          if (i >= 19) {
+            seg.style.backgroundColor = '#FF3B30';
+            seg.style.boxShadow = '0 0 10px rgba(255,59,48,0.8)';
+          } else if (i >= 15) {
+            seg.style.backgroundColor = '#FFB300';
+            seg.style.boxShadow = '0 0 8px rgba(255,179,0,0.6)';
+          } else {
+            seg.style.backgroundColor = state.themeColor;
+            seg.style.boxShadow = `0 0 8px ${state.themeColor}`;
+          }
+        } else {
+          seg.style.backgroundColor = 'rgba(255,255,255,0.08)';
+          seg.style.boxShadow = 'none';
+        }
+      }
+
+      // OBD2 Strip
+      elCoolant.textContent = Math.round(state.coolantC);
+      elVoltage.textContent = state.voltage.toFixed(1);
+      elFuel.textContent = state.fuelKmL.toFixed(1);
+
+      // Navigation Widget
+      const step = demoRoute[state.navIndex];
+      elNavArrow.innerHTML = maneuverSVGs[step.type];
+      elNavDist.textContent = formatDistance(state.navDistanceM);
+      elNavStreet.textContent = step.street;
+      elNavEta.textContent = step.eta;
+      elNavNextLabel.textContent = step.label;
+    }
+
+    // =========================================================================
+    // Demo / Simulator Telemetry Engine
+    // =========================================================================
+    let simTime = 0;
+    function updateDemoTelemetry(dtSec) {
+      simTime += dtSec;
+
+      // Realistic undulating highway/city driving speed (18 to 96 km/h)
+      const targetSpeed = 56 + Math.sin(simTime * 0.22) * 32 + Math.sin(simTime * 0.55) * 10;
+      state.speedKmh += (Math.max(0, targetSpeed) - state.speedKmh) * 0.08;
+
+      // Estimate Gear & Realistic Sweeping RPM
+      state.gear = estimateGear(state.speedKmh);
+      const gearRatio = { 'N': 0, '1': 115, '2': 72, '3': 52, '4': 40, '5': 33 }[state.gear] || 35;
+      const baseRpm = state.gear === 'N' ? 850 : 1200 + state.speedKmh * gearRatio;
+      state.rpm = Math.min(6850, Math.max(820, baseRpm + Math.sin(simTime * 2.1) * 90));
+
+      // Heading & Trip
+      state.headingDeg = (state.headingDeg + Math.sin(simTime * 0.15) * 4 * dtSec + 360) % 360;
+      state.tripKm += (state.speedKmh / 3600) * dtSec;
+
+      // OBD2 Values
+      state.coolantC = 89 + Math.sin(simTime * 0.1) * 3;
+      state.voltage = 14.0 + Math.sin(simTime * 0.35) * 0.2;
+      state.fuelKmL = Math.max(7.5, 22.5 - (state.speedKmh * 0.06) + Math.sin(simTime * 0.4) * 1.2);
+
+      // Advance Turn-by-Turn Distance
+      state.navDistanceM -= (state.speedKmh / 3.6) * dtSec;
+      if (state.navDistanceM <= 15) {
+        state.navIndex = (state.navIndex + 1) % demoRoute.length;
+        state.navDistanceM = demoRoute[state.navIndex].dist;
+      }
+    }
+
+    // =========================================================================
+    // Live GPS Tracking Mode
+    // =========================================================================
+    function startGpsMode() {
+      if (!navigator.geolocation) {
+        showToast('Geolocation is not supported on this device. Staying in Demo Mode.');
+        switchToDemoMode();
+        return;
+      }
+
+      state.mode = 'gps';
+      state.lastLat = null;
+      state.lastLon = null;
+      elModeBadge.textContent = 'LIVE GPS';
+      dataModeText.textContent = 'Live GPS';
+      dataModeDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+      btnDataMode.className = 'px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 active:scale-95 border border-emerald-400/50 text-xs sm:text-sm font-semibold text-emerald-300 transition flex items-center gap-1.5';
+      showToast('Acquiring GPS signal… best used outdoors or near a windshield.');
+
+      state.gpsWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, speed, heading } = pos.coords;
+
+          // Speed from GPS is in m/s (may be null indoors)
+          state.speedKmh = speed !== null && speed >= 0 ? speed * 3.6 : 0;
+
+          if (heading !== null && !isNaN(heading)) {
+            state.headingDeg = heading;
+          }
+
+          if (state.lastLat !== null && state.lastLon !== null) {
+            const deltaKm = haversineKm(state.lastLat, state.lastLon, latitude, longitude);
+            // Filter tiny GPS jitter (< 5m)
+            if (deltaKm > 0.005) {
+              state.tripKm += deltaKm;
+              state.lastLat = latitude;
+              state.lastLon = longitude;
+            }
+          } else {
+            state.lastLat = latitude;
+            state.lastLon = longitude;
+          }
+
+          // Estimate RPM gently from speed until Bluetooth OBD2 is connected
+          state.gear = estimateGear(state.speedKmh);
+          state.rpm = state.speedKmh < 3 ? 850 : Math.min(6200, 1200 + state.speedKmh * 36);
+        },
+        (err) => {
+          let message = 'GPS unavailable. Falling back to Demo Mode.';
+          if (err.code === err.PERMISSION_DENIED) {
+            message = 'Location permission denied. Switched back to Demo Mode.';
+          } else if (err.code === err.POSITION_UNAVAILABLE) {
+            message = 'GPS signal lost indoors. Switched back to Demo Mode.';
+          }
+          showToast(message);
+          switchToDemoMode();
+        },
+        { enableHighAccuracy: true, maximumAge: 500, timeout: 10000 }
+      );
+    }
+
+    function switchToDemoMode() {
+      if (state.gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(state.gpsWatchId);
+        state.gpsWatchId = null;
+      }
+      state.mode = 'demo';
+      elModeBadge.textContent = 'DEMO';
+      dataModeText.textContent = 'Demo Mode';
+      dataModeDot.className = 'w-2 h-2 rounded-full bg-cyan-400 animate-pulse';
+      btnDataMode.className = 'px-3 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 active:scale-95 border border-cyan-400/50 text-xs sm:text-sm font-semibold text-cyan-300 transition flex items-center gap-1.5';
+    }
+
+    // =========================================================================
+    // Wake Lock API (Keeps Phone Screen Awake While Driving)
+    // =========================================================================
+    async function toggleWakeLock() {
+      if (!('wakeLock' in navigator)) {
+        showToast('Wake Lock API is not supported in this browser.');
+        return;
+      }
+
+      try {
+        if (state.wakeLock) {
+          await state.wakeLock.release();
+          state.wakeLock = null;
+          btnWakeLock.classList.remove('border-emerald-400', 'text-emerald-300');
+          showToast('Screen Wake Lock turned off.');
+        } else {
+          state.wakeLock = await navigator.wakeLock.request('screen');
+          btnWakeLock.classList.add('border-emerald-400', 'text-emerald-300');
+          showToast('Screen Wake Lock active — screen will stay awake.');
+          state.wakeLock.addEventListener('release', () => {
+            state.wakeLock = null;
+            btnWakeLock.classList.remove('border-emerald-400', 'text-emerald-300');
+          });
+        }
+      } catch (err) {
+        showToast('Could not enable Wake Lock: ' + err.message);
+      }
+    }
+
+    // Re-request Wake Lock if tab returns to foreground
+    document.addEventListener('visibilitychange', async () => {
+      if (state.wakeLock !== null && document.visibilityState === 'visible') {
+        try {
+          state.wakeLock = await navigator.wakeLock.request('screen');
+        } catch (e) { /* silent fallback */ }
+      }
+    });
+
+    // =========================================================================
+    // UI Event Listeners
+    // =========================================================================
+    btnMirror.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.isMirrored = !state.isMirrored;
+      elHudCanvas.classList.toggle('mirrored', state.isMirrored);
+      btnMirror.classList.toggle('border-white', state.isMirrored);
+      showToast(state.isMirrored ? 'Windshield Mirror Mode ON' : 'Normal View ON');
+    });
+
+    btnDataMode.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (state.mode === 'demo') {
+        startGpsMode();
+      } else {
+        switchToDemoMode();
+        showToast('Switched to Demo Simulator Mode');
+      }
+    });
+
+    btnUnit.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.unit = state.unit === 'kmh' ? 'mph' : 'kmh';
+      btnUnit.textContent = state.unit === 'kmh' ? 'km/h' : 'mph';
+      renderHUD();
+    });
+
+    btnWakeLock.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleWakeLock();
+    });
+
+    btnFullscreen.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {
+          showToast('Fullscreen blocked by browser.');
+        });
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    selectLimit.addEventListener('change', (e) => {
+      e.stopPropagation();
+      state.speedLimitKmh = parseInt(e.target.value, 10);
+      showToast(state.speedLimitKmh < 900 ? `Overspeed alert set to ${state.speedLimitKmh} km/h` : 'Overspeed alert disabled');
+    });
+
+    // Color Theme Selector
+    document.querySelectorAll('.theme-dot').forEach(dot => {
+      dot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.querySelectorAll('.theme-dot').forEach(d => d.classList.remove('active'));
+        dot.classList.add('active');
+
+        const color = dot.dataset.theme;
+        state.themeColor = color;
+        document.documentElement.style.setProperty('--hud-color', color);
+        document.documentElement.style.setProperty('--hud-glow', dot.dataset.glow);
+        document.documentElement.style.setProperty('--hud-dim', dot.dataset.dim);
+        renderHUD();
+      });
+    });
+
+    // Hide / Reveal Controls
+    function setControlsHidden(hidden) {
+      state.controlsHidden = hidden;
+      elControlBar.classList.toggle('hidden-bar', hidden);
+      elRevealHint.classList.toggle('opacity-0', !hidden);
+      if (hidden) {
+        setTimeout(() => {
+          elRevealHint.classList.add('opacity-0');
+        }, 2500);
+      }
+    }
+
+    btnHide.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setControlsHidden(true);
+    });
+
+    elHudCanvas.addEventListener('click', () => {
+      if (state.controlsHidden) {
+        setControlsHidden(false);
+      }
+    });
+
+    // =========================================================================
+    // Main Animation Loop
+    // =========================================================================
+    let lastFrameTime = performance.now();
+    function tick(now) {
+      const dtSec = Math.min(0.1, (now - lastFrameTime) / 1000);
+      lastFrameTime = now;
+
+      if (state.mode === 'demo') {
+        updateDemoTelemetry(dtSec);
+      }
+
+      renderHUD();
+      requestAnimationFrame(tick);
+    }
+
+    window.addEventListener('load', () => {
+      renderHUD();
+      requestAnimationFrame(tick);
+    });
+  </script>
+</body>
+</html>
